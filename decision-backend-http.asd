@@ -1,7 +1,7 @@
 (defsystem "decision-backend-http"
   :version "0.1.0"
   :description "HTTP System One backend for decision-protocol (Kev sidecar / hosted Jev)"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("decision-protocol" "http-protocol" "json-protocol" "json-backend-jzon"
                "secrets-protocol/store" "babel")
