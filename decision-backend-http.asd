@@ -14,7 +14,7 @@
   :in-order-to ((test-op (test-op "decision-backend-http/tests"))))
 
 (defsystem "decision-backend-http/tests"
-  :depends-on ("decision-backend-http" "secrets-protocol/store" "rove")
+  :depends-on ("decision-backend-http" "secrets-protocol/store" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
   :pathname "tests"
   :serial t
   :components ((:file "package")
