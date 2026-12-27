@@ -70,6 +70,17 @@
   (testing "overloaded"
     (ok (typep (%failure 529 "{}") 'decision-protocol:decision-unavailable))))
 
+(deftest plain-text-error-bodies
+  (ok (search "requires an accepted credential"
+              (princ-to-string (%failure 401 "policy requires an accepted credential
+"))))
+  (testing "no markup, and no colon for an empty body"
+    (ng (search "gateway" (princ-to-string (%failure 502 "  <html>Bad gateway</html>"))))
+    (ok (equal "decision error: HTTP 401" (princ-to-string (%failure 401 " ")))))
+  (testing "a long body is cut"
+    (ok (< (length (princ-to-string (%failure 400 (make-string 5000 :initial-element #\x))))
+           300))))
+
 (deftest jev-capabilities-and-limits
   (let ((backend (%jev (%reply 200 "{}"))))
     (ng (decision-protocol:backend-supports-p backend :permute))
