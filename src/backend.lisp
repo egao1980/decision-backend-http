@@ -481,7 +481,8 @@
              :message (format nil "invalid JSON: ~a" c)))))
 
 (defun %error-text (body)
-  "The message in an error BODY: Jev puts it under detail, others under error."
+  "The message in an error BODY: Jev puts it under detail, others under error.
+   A plain-text body is the message itself, cut at 200 characters; HTML is not."
   (let* ((object (handler-case (json:decode body)
                    (error () nil)))
          (found (or (%jget object "detail") (%jget object "error"))))
@@ -493,7 +494,11 @@
                      ((typep value '(or cons vector))
                       (format nil "~{~a~^; ~}" (map 'list #'text value)))
                      (t (princ-to-string value)))))
-      (and found (text found)))))
+      (let ((plain (and (null object) (string-trim '(#\Space #\Tab #\Newline #\Return)
+                                                   body))))
+        (cond (found (text found))
+              ((and plain (plusp (length plain)) (char/= #\< (char plain 0)))
+               (subseq plain 0 (min 200 (length plain)))))))))
 
 (defun %raise-http (status body retry-after)
   (let ((message (format nil "HTTP ~a~@[: ~a~]" status (%error-text body)))

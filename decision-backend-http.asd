@@ -1,5 +1,5 @@
 (defsystem "decision-backend-http"
-  :version "0.3.0"
+  :version "0.3.1"
   :description "HTTP System One backend for decision-protocol (Kev sidecar / hosted Jev)"
   :author "Nikolai Matiushev"
   :license "MIT"
