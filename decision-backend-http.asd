@@ -1,5 +1,5 @@
 (defsystem "decision-backend-http"
-  :version "0.2.1"
+  :version "0.3.0"
   :description "HTTP System One backend for decision-protocol (Kev sidecar / hosted Jev)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -10,7 +10,8 @@
   :pathname "src"
   :components ((:file "package")
                (:file "backend")
-               (:file "openai"))
+               (:file "openai")
+               (:file "gemini"))
   :in-order-to ((test-op (test-op "decision-backend-http/tests"))))
 
 (defsystem "decision-backend-http/tests"
@@ -21,6 +22,7 @@
                (:file "backend-test")
                (:file "features-test")
                (:file "openai-test")
+               (:file "gemini-test")
                (:file "demo-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)

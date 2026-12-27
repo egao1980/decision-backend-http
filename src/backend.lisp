@@ -431,13 +431,19 @@
         (when (and ref store)
           (sec:resolve-secret store ref)))))
 
+(defgeneric key-header (backend key)
+  (:documentation "The header (name . value) that carries the API KEY.")
+  (:method (backend key)
+    (declare (ignore backend))
+    (cons "authorization" (format nil "Bearer ~a" key))))
+
 (defun %headers (backend &optional extra)
   (let ((h (list* '("content-type" . "application/json")
                   '("accept" . "application/json")
                   extra))
         (token (%bearer backend)))
     (when (and token (plusp (length token)))
-      (push (cons "authorization" (format nil "Bearer ~a" token)) h))
+      (push (key-header backend token) h))
     h))
 
 (defun %body-string (response)
