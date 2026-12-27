@@ -7,7 +7,7 @@ HTTP backends for [`decision-protocol`](https://github.com/egao1980/decision-pro
 | `make-http-decision-backend` | `http://127.0.0.1:8009` (Kev), or any `/v1/systemone` server | none / optional bearer | `:batch :permute :separate` |
 | `make-jev-decision-backend` | `https://api.typesafe.ai` | `TYPESAFE_API_KEY` or a `secret-ref` | `:batch :box :images` |
 | `make-openai-decision-backend` | `https://api.openai.com/v1/decisions`, `gpt-6-luna` | `OPENAI_API_KEY` or a `secret-ref` | `:batch :images` |
-| `make-gemini-decision-backend` | `https://generativelanguage.googleapis.com/v1beta/decisions`, `gemini-decision-2` | `GEMINI_API_KEY` or a `secret-ref` | `:batch :images` |
+| `make-gemini-decision-backend` | `https://generativelanguage.googleapis.com/v1beta/decisions`, `gemini-decision-2` | `GEMINI_API_KEY` or a `secret-ref` | `:batch :images :audio :video :documents` |
 
 An API key from the environment goes only to its vendor's https host (0.2.1): `TYPESAFE_API_KEY` to `api.typesafe.ai` and `api.us.typesafe.ai`, `OPENAI_API_KEY` to `api.openai.com`, `GEMINI_API_KEY` to `generativelanguage.googleapis.com`. For a proxy pass `:api-key` or `:secret-ref`. Keys in a `.env` file: `(cl-stack-config:load-dotenv #p".env")` before you make the backend. Kev reads `KEV_API_KEY`.
 
@@ -48,7 +48,13 @@ A `decision-image` in the state, the instructions or a choice description become
                (:type :box :id :mug :instructions "the mug in `photo`"))))
 ```
 
-Gemini (0.3.0) takes images in the state only, up to 1,000 questions, and 255 options or levels. The state becomes JSON text with `image N` in place of each image, followed by the labelled images. Its replies name no model, so the result records the one you asked for. Audio, video and PDF are not supported yet.
+Gemini (0.3.0) takes media in the state only, up to 1,000 questions, and 255 options or levels. The state becomes JSON text with `image 1`, `audio 2` and so on in place of the media, followed by the labelled media. Its replies name no model, so the result records the one you asked for. Audio, video and PDF since 0.4.0.
+
+## Option order, separate, permute
+
+The options of a choice question are sent in your order (0.4.0). Before, they were sent alphabetically, so an answer can differ from 0.3.1: with the same question OpenAI gave one option 0.97 in one order and 0.82 in another. Gemini sorts them itself.
+
+`decide-separate` and `permute` work on every service. Kev answers them in one call (`:separate`, `:permute`); the others get one request per question or per order.
 
 ## Errors
 

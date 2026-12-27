@@ -229,15 +229,15 @@
 
 (defun %question-criteria-wire (question assets)
   (flet ((object (pairs)
-           (let ((h (make-hash-table :test 'equal)))
-             (loop for (key . description) in pairs
-                   do (setf (gethash (%wire-option-key key) h)
-                            (typecase description
-                              (null "")
-                              ((or string cons hash-table dec:decision-image)
-                               (%content-wire description assets))
-                              (t (princ-to-string description)))))
-             h)))
+           ;; An alist: the JSON encoder sorts the keys of a hash table, and the
+           ;; order of the options can change the answer.
+           (loop for (key . description) in pairs
+                 collect (cons (%wire-option-key key)
+                               (typecase description
+                                 (null "")
+                                 ((or string cons hash-table dec:decision-image)
+                                  (%content-wire description assets))
+                                 (t (princ-to-string description)))))))
     (etypecase question
       (dec:box-question :omit)
       (dec:binary-question
@@ -547,9 +547,7 @@
 (defmethod dec:permute ((backend http-decision-backend) request question-id
                         &key (n-perm 2) seed)
   (unless (dec:backend-supports-p backend :permute)
-    (error 'dec:decision-unsupported
-           :capability :permute
-           :message "http backend is not configured for :permute"))
+    (return-from dec:permute (call-next-method)))
   (let* ((request (dec:coerce-decision-request request))
          (question (find question-id (dec:decision-request-questions request)
                          :key #'dec:question-id :test #'equal)))
@@ -568,8 +566,6 @@
        (%post backend "/v1/systemone/permute" object (%image-headers object))))))
 
 (defmethod dec:decide-separate ((backend http-decision-backend) request)
-  (unless (dec:backend-supports-p backend :separate)
-    (error 'dec:decision-unsupported
-           :capability :separate
-           :message "http backend is not configured for :separate"))
-  (%post-systemone backend "/v1/systemone/separate" request))
+  (if (dec:backend-supports-p backend :separate)
+      (%post-systemone backend "/v1/systemone/separate" request)
+      (call-next-method)))

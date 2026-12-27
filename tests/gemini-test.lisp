@@ -93,3 +93,70 @@
                 '(:state "s" :questions ((:type :noul :id :q))))
              (decision-protocol:decision-error (c) c))))
     (ok (search "blocked" (princ-to-string c)))))
+
+(deftest gemini-media
+  (let ((box (list nil)))
+    (decision-protocol:decide
+     (%gemini (%capture-fn box "{\"answers\":{\"q\":{\"type\":\"noul\",\"noul\":0.5}}}"))
+     (list :state (list (cons "call" (decision-protocol:make-decision-media
+                                      :kind :audio :media-type "audio/wav"
+                                      :octets #(1 2 3)))
+                        (cons "form" (decision-protocol:make-decision-media
+                                      :kind :document
+                                      :url "https://example.test/a.pdf")))
+           :questions '((:type :noul :id :q))))
+    (let ((input (coerce (gethash "input" (stack-json:decode (fourth (car box)))) 'list)))
+      (ok (equal '("text" "text" "audio" "text" "document")
+                 (mapcar (lambda (block) (gethash "type" block)) input)))
+      (ok (search "\"audio 1\"" (gethash "text" (first input))))
+      (ok (search "document 2:" (gethash "text" (fourth input))))
+      (ok (equal "audio/wav" (gethash "mime_type" (third input))))
+      (ok (equal "AQID" (gethash "data" (third input))))
+      (ok (equal "application/pdf" (gethash "mime_type" (fifth input))))
+      (ok (equal "https://example.test/a.pdf" (gethash "uri" (fifth input))))))
+  (testing "the others say that they cannot take audio"
+    (dolist (backend (list (%jev (%reply 200 "{}")) (%openai (%reply 200 "{}"))))
+      (ok (signals (decision-protocol:decide
+                    backend
+                    (list :state (decision-protocol:make-decision-media
+                                  :kind :audio :media-type "audio/wav" :octets #(1))
+                          :questions '((:type :noul :id :q))))
+                   'decision-protocol:decision-unsupported)))))
+
+(deftest options-keep-the-order-of-the-caller
+  (dolist (backend (list (%jev nil) (%openai nil) (%gemini nil)))
+    (let ((sent nil))
+      (setf (decision-backend-http:http-decision-request-fn backend)
+            (lambda (method url &key headers content)
+              (declare (ignore method url headers))
+              (setf sent content)
+              (values 500 "")))
+      (handler-case
+          (decision-protocol:decide
+           backend '(:state "s" :questions ((:type :choice :id :q
+                                             :criteria (:zebra "z" :apple "a")))))
+        (decision-protocol:decision-unavailable () nil))
+      (ok (< (search "zebra" sent) (search "apple" sent))))))
+
+(deftest separate-and-permute-without-an-endpoint
+  (let* ((urls nil)
+         (backend (%jev (lambda (method url &key headers content)
+                          (declare (ignore method headers))
+                          (push (cons url content) urls)
+                          (let ((id (if (search "\"route\"" content) "route" "other")))
+                            (values 200
+                                    (if (equal id "route")
+                                        "{\"model\":\"m\",\"answers\":{\"route\":{\"type\":\"choice\",\"probabilities\":{\"b\":0.75,\"a\":0.25}}}}"
+                                        "{\"model\":\"m\",\"answers\":{\"other\":{\"type\":\"noul\",\"noul\":0.5}}}"))))))
+         (request '(:state "s" :questions ((:type :choice :id :route :criteria (:b "" :a ""))
+                                           (:type :noul :id :other)))))
+    (ok (= 2 (length (decision-protocol:decision-result-answers
+                      (decision-protocol:decide-separate backend request)))))
+    (ok (= 2 (length (decision-protocol:permute backend request :route :n-perm 2))))
+    (ok (= 4 (length urls)))
+    (ok (every (lambda (call) (equal "https://api.typesafe.ai/v1/systemone" (car call)))
+               urls))
+    (testing "the second order is turned"
+      (flet ((b-first-p (content) (< (search "\"b\"" content) (search "\"a\"" content))))
+        (ok (b-first-p (cdr (second urls))))
+        (ng (b-first-p (cdr (first urls))))))))
