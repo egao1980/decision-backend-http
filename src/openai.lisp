@@ -47,20 +47,25 @@
                    (enc:encode (dec:decision-image-octets image)
                                :encoding :base64)))))
 
-(defun %openai-parts (content)
-  "CONTENT as a vector of parts. JSON cannot hold an image, so it says
-   \"image N\" there and the labelled image follows."
+(defun %split-images (content)
+  "→ (values data images): CONTENT with \"image N\" in place of its Nth image."
   (let* ((images nil)
          (data (dec:map-content-images
                 (lambda (image)
                   (push image images)
                   (format nil "image ~d" (length images)))
                 content)))
+    (values data (reverse images))))
+
+(defun %openai-parts (content)
+  "CONTENT as a vector of parts. JSON cannot hold an image, so it says
+   \"image N\" there and the labelled image follows."
+  (multiple-value-bind (data images) (%split-images content)
     (concatenate 'vector
                  (list (if (stringp data)
                            (%text-part data)
                            (%ht "type" "input_json" "data" data)))
-                 (loop for image in (reverse images)
+                 (loop for image in images
                        for n from 1
                        collect (%text-part (format nil "image ~d:" n))
                        collect (%image-part image)))))
@@ -76,7 +81,7 @@
     (error 'dec:decision-unsupported
            :capability :images
            :question question
-           :message "OpenAI takes text descriptions only"))
+           :message "this service takes text here, not an image"))
   (typecase description
     (null nil)
     (string description)

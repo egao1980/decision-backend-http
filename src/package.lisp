@@ -14,6 +14,12 @@
            #:jev-decision-backend
            #:openai-decision-backend
            #:make-openai-decision-backend
+           #:gemini-decision-backend
+           #:make-gemini-decision-backend
+           #:+default-gemini-base-url+
+           #:+default-gemini-model+
+           #:encode-gemini-request
+           #:decode-gemini-response
            #:+default-openai-base-url+
            #:+default-openai-model+
            #:encode-openai-request

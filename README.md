@@ -1,14 +1,15 @@
 # decision-backend-http
 
-HTTP backends for [`decision-protocol`](https://github.com/egao1980/decision-protocol): System One servers and the OpenAI Decisions API.
+HTTP backends for [`decision-protocol`](https://github.com/egao1980/decision-protocol): System One servers, the OpenAI Decisions API and the Gemini Decisions API.
 
 | Constructor | Target | Auth | Capabilities |
 |---|---|---|---|
 | `make-http-decision-backend` | `http://127.0.0.1:8009` (Kev), or any `/v1/systemone` server | none / optional bearer | `:batch :permute :separate` |
 | `make-jev-decision-backend` | `https://api.typesafe.ai` | `TYPESAFE_API_KEY` or a `secret-ref` | `:batch :box :images` |
 | `make-openai-decision-backend` | `https://api.openai.com/v1/decisions`, `gpt-6-luna` | `OPENAI_API_KEY` or a `secret-ref` | `:batch :images` |
+| `make-gemini-decision-backend` | `https://generativelanguage.googleapis.com/v1beta/decisions`, `gemini-decision-2` | `GEMINI_API_KEY` or a `secret-ref` | `:batch :images` |
 
-An API key from the environment goes only to its vendor's https host (0.2.1): `TYPESAFE_API_KEY` to `api.typesafe.ai` and `api.us.typesafe.ai`, `OPENAI_API_KEY` to `api.openai.com`. For a proxy pass `:api-key` or `:secret-ref`. Kev reads `KEV_API_KEY`.
+An API key from the environment goes only to its vendor's https host (0.2.1): `TYPESAFE_API_KEY` to `api.typesafe.ai` and `api.us.typesafe.ai`, `OPENAI_API_KEY` to `api.openai.com`, `GEMINI_API_KEY` to `generativelanguage.googleapis.com`. For a proxy pass `:api-key` or `:secret-ref`. Kev reads `KEV_API_KEY`.
 
 Pass `:capabilities` for another server, e.g. `'(:batch :none)` for one that takes `allow_none`. Wire `confidence` is discarded, except for a box; answers keep the full mass.
 
@@ -46,6 +47,8 @@ A `decision-image` in the state, the instructions or a choice description become
    :questions ((:type :noul :id :there :instructions "Is there a mug in `photo`?")
                (:type :box :id :mug :instructions "the mug in `photo`"))))
 ```
+
+Gemini (0.3.0) takes images in the state only, up to 1,000 questions, and 255 options or levels. The state becomes JSON text with `image N` in place of each image, followed by the labelled images. Its replies name no model, so the result records the one you asked for. Audio, video and PDF are not supported yet.
 
 ## Errors
 
