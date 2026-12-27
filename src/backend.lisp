@@ -56,23 +56,34 @@
 (defun use-http-decision-backend (&rest args &key &allow-other-keys)
   (setf dec:*decision-backend* (apply #'make-http-decision-backend args)))
 
+(defclass jev-decision-backend (http-decision-backend) ()
+  (:documentation "Hosted Jev: System One with the published request limits."))
+
+(defmethod dec:backend-limit ((backend jev-decision-backend) model limit)
+  (declare (ignore model))
+  (case limit
+    (:options 255)
+    (:levels 10)
+    (:context-tokens 64000)))
+
 (defun make-jev-decision-backend (&key base-url api-key (default-model "jev-latest")
                                     secret-ref secret-store request-fn
                                     (timeout 60)
-                                    (capabilities '(:batch :permute :separate)))
-  "Same HTTP client, hosted Jev defaults. Pin DEFAULT-MODEL; resolve-model
-   journals the concrete name. Bearer from SECRET-REF, never inline in the body."
-  (make-http-decision-backend
-   :base-url (or base-url
-                 (%env "JEV_BASE_URL")
-                 +default-jev-base-url+)
-   :api-key api-key
-   :default-model default-model
-   :secret-ref secret-ref
-   :secret-store secret-store
-   :request-fn request-fn
-   :timeout timeout
-   :capabilities capabilities))
+                                    (capabilities '(:batch :box :images)))
+  "Same HTTP client, hosted Jev defaults and limits. Pin DEFAULT-MODEL to a
+   versioned id before you tune thresholds; box questions need Jev 1.14.
+   Bearer from SECRET-REF, never inline in the body."
+  (make-instance 'jev-decision-backend
+                 :base-url (or base-url
+                               (%env "JEV_BASE_URL")
+                               +default-jev-base-url+)
+                 :api-key (or api-key (%env "TYPESAFE_API_KEY"))
+                 :default-model default-model
+                 :secret-ref secret-ref
+                 :secret-store secret-store
+                 :request-fn request-fn
+                 :timeout timeout
+                 :capabilities capabilities))
 
 (defun %model-key (model)
   (cond
@@ -151,66 +162,123 @@
      object)
     (t nil)))
 
-(defun %question-criteria-wire (question)
-  (etypecase question
-    (dec:binary-question
-     (let ((pairs (loop for k in (dec:question-options question)
-                        for desc = (let ((c (dec:question-criteria question)))
-                                     (or (and (listp c) (cdr (assoc k c :test #'eql)))
-                                         (and (listp c) (getf c k))))
-                        when desc
-                          collect (cons (%wire-option-key k) desc))))
-       (if pairs
-           (let ((h (make-hash-table :test 'equal)))
-             (dolist (p pairs h)
-               (setf (gethash (car p) h) (cdr p))))
-           :omit)))
-    (dec:choice-question
-     (let ((h (make-hash-table :test 'equal)))
-       (dolist (p (dec:question-criteria question) h)
-         (setf (gethash (%wire-option-key (car p)) h)
-               (if (stringp (cdr p)) (cdr p) (princ-to-string (cdr p)))))))
-    (dec:ordinal-question
-     (coerce (dec:question-criteria question) 'vector))))
+(defun %image-reference (image assets)
+  "The key of IMAGE in ASSETS (key → (image . asset)), added when new. The
+   service replaces the key in plain text wherever it occurs, so it has a
+   random part of fixed width."
+  (unless (dec:decision-image-octets image)
+    (error 'dec:decision-unsupported
+           :capability :images
+           :message "System One takes image octets, not a URL"))
+  (or (loop for key being the hash-keys of assets using (hash-value entry)
+            when (eq (car entry) image) return key)
+      (let ((key (format nil "image-~d-~36,8,'0r"
+                         (1+ (hash-table-count assets)) (random (expt 36 8)))))
+        (setf (gethash key assets)
+              (cons image
+                    (%ht "type" "image"
+                         "format" (string-downcase
+                                   (symbol-name (dec:decision-image-format image)))
+                         "data_base64" (enc:encode (dec:decision-image-octets image)
+                                                   :encoding :base64))))
+        key)))
 
-(defun encode-systemone-question (question)
-  "Map a DECISION-QUESTION to a System One question object (hash-table)."
-  (let ((type (string-downcase (symbol-name (dec:question-wire-type question))))
-        (instructions (dec:question-instructions question))
-        (criteria (%question-criteria-wire question)))
-    (%ht "type" type
-         "instructions" (or instructions "")
-         "criteria" criteria)))
+(defun %content-wire (content assets)
+  (dec:map-content-images (lambda (image) (%image-reference image assets))
+                          content))
+
+(defun %instruction-parts-p (content)
+  (and (consp content)
+       (every (lambda (part) (or (stringp part) (dec:decision-image-p part)))
+              content)))
+
+(defun %instructions-wire (instructions assets)
+  "A list of strings and images becomes one sentence with image references."
+  (let ((content (%content-wire instructions assets)))
+    (if (%instruction-parts-p instructions)
+        (format nil "~{~a~^ ~}" content)
+        content)))
+
+(defun %binary-descriptions (question)
+  "What yes and no mean, as an alist of wire key → text."
+  (let ((criteria (dec:question-criteria question)))
+    (loop for option in (dec:question-options question)
+          for description = (if (consp (first criteria))
+                                (cdr (assoc option criteria))
+                                (getf criteria option))
+          when description
+            collect (cons (%wire-option-key option) description))))
+
+(defun %question-criteria-wire (question assets)
+  (flet ((object (pairs)
+           (let ((h (make-hash-table :test 'equal)))
+             (loop for (key . description) in pairs
+                   do (setf (gethash (%wire-option-key key) h)
+                            (typecase description
+                              (null "")
+                              ((or string cons hash-table dec:decision-image)
+                               (%content-wire description assets))
+                              (t (princ-to-string description)))))
+             h)))
+    (etypecase question
+      (dec:box-question :omit)
+      (dec:binary-question
+       (let ((pairs (%binary-descriptions question)))
+         (if pairs (object pairs) :omit)))
+      (dec:choice-question (object (dec:question-criteria question)))
+      (dec:ordinal-question (coerce (dec:question-criteria question) 'vector)))))
 
 (defun encode-systemone-request (request &key model extras)
   "Map DECISION-REQUEST to a System One body hash-table.
-   Question ids are map keys — they are not placed in question text."
+   Question ids are map keys — they are not placed in question text.
+   Images become entries of the top-level assets map."
   (let* ((request (dec:coerce-decision-request request))
-         (questions (make-hash-table :test 'equal)))
+         (questions (make-hash-table :test 'equal))
+         (images (make-hash-table :test 'equal))
+         (body (%ht "model" model
+                    "state" (or (%content-wire (dec:decision-request-state request)
+                                               images)
+                                "")
+                    "questions" questions)))
     (dolist (q (dec:decision-request-questions request))
       (setf (gethash (%wire-id (dec:question-id q)) questions)
-            (encode-systemone-question q)))
-    (let ((body (%ht "model" model
-                     "state" (dec:decision-request-state request)
-                     "questions" questions)))
-      (when extras
-        (loop for (k v) on extras by #'cddr
-              do (setf (gethash (substitute #\_ #\- (%wire-option-key k)) body) v)))
-      body)))
+            (%ht "type" (string-downcase (symbol-name (dec:question-wire-type q)))
+                 "instructions" (or (%instructions-wire (dec:question-instructions q)
+                                                        images)
+                                    "")
+                 "criteria" (%question-criteria-wire q images))))
+    (when (plusp (hash-table-count images))
+      (let ((assets (make-hash-table :test 'equal)))
+        (maphash (lambda (key entry) (setf (gethash key assets) (cdr entry))) images)
+        (setf (gethash "assets" body) assets)))
+    (when (dec:decision-request-allow-none request)
+      (setf (gethash "allow_none" body) t))
+    (loop for (k v) on extras by #'cddr
+          do (setf (gethash (substitute #\_ #\- (%wire-option-key k)) body) v))
+    body))
 
-(defun %match-option (wire-key options)
-  (or (find wire-key options :test #'equal)
-      (find wire-key options
-            :test (lambda (a b)
-                    (equal (%wire-option-key a) (%wire-option-key b))))
-      (cond
-        ((stringp wire-key)
-         (intern (string-upcase wire-key) :keyword))
-        (t wire-key))))
+(defun %match-option (wire-key options question)
+  (let ((found (member wire-key options
+                       :test (lambda (a b)
+                               (or (equal a b)
+                                   (equal (%wire-option-key a) (%wire-option-key b)))))))
+    (if found
+        (first found)
+        (error 'dec:decision-schema-error
+               :question question
+               :message (format nil "answer has an unknown option: ~s" wire-key)))))
+
+(defun %probability (value question)
+  "VALUE as a probability. A missing one is an error, never 0."
+  (if (and (realp value) (<= 0 value 1))
+      value
+      (error 'dec:decision-schema-error
+             :question question
+             :message (format nil "not a probability: ~s" value))))
 
 (defun %noul-mass (question p)
   (let ((options (dec:question-options question))
-        (p (float p 1d0)))
+        (p (float (%probability p question) 1d0)))
     (cond
       ((= (length options) 2)
        (list (cons (first options) p)
@@ -219,51 +287,61 @@
        (list (cons :true p) (cons :false (- 1d0 p)))))))
 
 (defun %choice-mass (question probabilities)
-  (let ((options (dec:question-options question))
-        (alist (%as-alist probabilities)))
-    (if alist
-        (mapcar (lambda (p)
-                  (cons (%match-option (car p) options) (cdr p)))
-                alist)
-        (mapcar (lambda (k) (cons k 0)) options))))
+  (let ((options (dec:question-options question)))
+    (mapcar (lambda (p)
+              (cons (%match-option (car p) options question)
+                    (%probability (cdr p) question)))
+            (%as-alist probabilities))))
 
 (defun %score-mass (question probabilities)
   (let ((levels (dec:question-criteria question))
         (alist (%as-alist probabilities)))
     (loop for level in levels
           for i from 0
-          for p = (or (cdr (assoc (princ-to-string i) alist :test #'equal))
-                      (cdr (assoc i alist :test #'equal))
-                      (cdr (assoc level alist :test #'equal))
-                      (cdr (assoc (%wire-option-key level) alist :test #'equal))
-                      0)
-          collect (cons level p))))
+          for cell = (or (assoc (princ-to-string i) alist :test #'equal)
+                         (assoc i alist :test #'equal)
+                         (assoc level alist :test #'equal)
+                         (assoc (%wire-option-key level) alist :test #'equal))
+          collect (cons level (%probability (cdr cell) question)))))
+
+(defun %decode-box (question payload)
+  (let ((box (%jget payload "box"))
+        (confidence (%jget payload "confidence")))
+    (dec:make-box-answer
+     :question question
+     :region (dec:make-box-region :top (%jget box "top") :bottom (%jget box "bottom")
+                                  :left (%jget box "left") :right (%jget box "right"))
+     :confidence (and (realp confidence) confidence))))
+
+(defun %mass-answer (question mass &key score none-probability)
+  (dec:make-decision-answer
+   :question question
+   :distribution (dec:make-probability-distribution
+                  :mass (dec:normalize-mass mass))
+   :score (and (realp score) score)
+   :none-probability (and (realp none-probability) none-probability)))
 
 (defun decode-systemone-answer (question payload)
-  "PAYLOAD is one System One answer object. Confidence is ignored."
-  (let* ((type (or (%jget payload "type")
-                   (string-downcase (symbol-name (dec:question-wire-type question)))))
-         (mass (cond
-                 ((member type '("noul" "binary") :test #'equal)
-                  (%noul-mass question (or (%jget payload "noul") 0)))
-                 ((string= type "choice")
-                  (%choice-mass question (%jget payload "probabilities")))
-                 ((member type '("score" "ordinal") :test #'equal)
-                  (%score-mass question (%jget payload "probabilities")))
-                 (t
-                  (error 'dec:decision-schema-error
-                         :question question
-                         :message (format nil "unknown answer type: ~s" type)))))
-         (dist (dec:make-probability-distribution
-                :mass (dec:normalize-mass mass)))
-         (score (or (%jget payload "score")
-                    (dec:decision-answer-score
-                     (dec:make-decision-answer :question question
-                                               :distribution dist)))))
-    (dec:make-decision-answer
-     :question question
-     :distribution dist
-     :score score)))
+  "PAYLOAD is one System One answer object. The confidence of a mass is ignored."
+  (let ((type (or (%jget payload "type")
+                  (string-downcase (symbol-name (dec:question-wire-type question))))))
+    (flet ((answer (mass)
+             (%mass-answer question mass
+                           :score (%jget payload "score")
+                           :none-probability (%jget payload "none_probability"))))
+      (cond
+        ((member type '("noul" "binary") :test #'equal)
+         (answer (%noul-mass question (%jget payload "noul"))))
+        ((equal type "choice")
+         (answer (%choice-mass question (%jget payload "probabilities"))))
+        ((member type '("score" "ordinal") :test #'equal)
+         (answer (%score-mass question (%jget payload "probabilities"))))
+        ((equal type "box")
+         (%decode-box question payload))
+        (t
+         (error 'dec:decision-schema-error
+                :question question
+                :message (format nil "unknown answer type: ~s" type)))))))
 
 (defun decode-systemone-answers (request payload)
   "Map a System One answers object onto REQUEST questions, in request order."
@@ -282,9 +360,14 @@
 
 (defun decode-systemone-usage (payload)
   (let ((usage (%jget payload "usage")))
-    (dec:make-decision-usage
-     :input-tokens (or (%jget usage "input_tokens") 0)
-     :output-tokens (or (%jget usage "output_tokens") 0))))
+    (flet ((tokens (object key)
+             (let ((n (%jget object key)))
+               (if (integerp n) n 0))))
+      (dec:make-decision-usage
+       :input-tokens (tokens usage "input_tokens")
+       :cached-input-tokens (tokens (%jget usage "input_tokens_details")
+                                    "cached_tokens")
+       :output-tokens (tokens usage "output_tokens")))))
 
 (defun decode-systemone-response (request payload &key fallback-model)
   (dec:make-decision-result
@@ -330,12 +413,13 @@
         (when (and ref store)
           (sec:resolve-secret store ref)))))
 
-(defun %headers (backend)
-  (let ((h `(("content-type" . "application/json")
-             ("accept" . "application/json"))))
-    (let ((token (%bearer backend)))
-      (when (and token (plusp (length token)))
-        (push (cons "authorization" (format nil "Bearer ~a" token)) h)))
+(defun %headers (backend &optional extra)
+  (let ((h (list* '("content-type" . "application/json")
+                  '("accept" . "application/json")
+                  extra))
+        (token (%bearer backend)))
+    (when (and token (plusp (length token)))
+      (push (cons "authorization" (format nil "Bearer ~a" token)) h))
     h))
 
 (defun %body-string (response)
@@ -343,7 +427,7 @@
     (cond
       ((stringp b) b)
       ((and (vectorp b) (not (stringp b)))
-       (babel:octets-to-string b :encoding :utf-8))
+       (enc:decode b :encoding :utf-8))
       (t ""))))
 
 (defun %http-request (backend method url &key headers content)
@@ -356,7 +440,12 @@
                         :timeout (http-decision-timeout backend)
                         (and content (list :content content)))))
         (values (http.p:response-status res)
-                (%body-string res)))
+                (%body-string res)
+                (http.p:response-header res "retry-after")))
+    (http.p:http-timeout-error (c)
+      (error 'dec:decision-timeout
+             :limit (http-decision-timeout backend)
+             :message (princ-to-string c)))
     (error (c)
       (error 'dec:decision-unavailable
              :message (format nil "http request failed: ~a" c)))))
@@ -367,48 +456,61 @@
       (error 'dec:decision-schema-error
              :message (format nil "invalid JSON: ~a" c)))))
 
-(defun %request (backend path object)
-  (let* ((fn (or (http-decision-request-fn backend)
-                 (lambda (method url &key headers content)
-                   (%http-request backend method url :headers headers :content content))))
-         (url (%join (http-decision-base-url backend) path))
-         (content (json:encode object))
-         (headers (%headers backend)))
-    (multiple-value-bind (status body)
-        (funcall fn :post url :headers headers :content content)
-      (values status body (%decode-json body)))))
+(defun %error-text (body)
+  "The message in an error BODY: Jev puts it under detail, others under error."
+  (let* ((object (handler-case (json:decode body)
+                   (error () nil)))
+         (found (or (%jget object "detail") (%jget object "error"))))
+    (labels ((text (value)
+               (cond ((stringp value) value)
+                     ((hash-table-p value)
+                      (or (%jget value "message") (%jget value "msg")
+                          (json:encode value)))
+                     ((typep value '(or cons vector))
+                      (format nil "~{~a~^; ~}" (map 'list #'text value)))
+                     (t (princ-to-string value)))))
+      (and found (text found)))))
 
-(defun %raise-http (status body obj)
-  (declare (ignore body))
-  (let ((msg (or (%jget obj "error")
-                 (%jget (%jget obj "error") "message")
-                 (format nil "HTTP ~a" status))))
-    (cond
-      ((= status 422)
-       (error 'dec:decision-schema-error :message (princ-to-string msg)))
-      ((or (= status 408) (= status 504))
-       (error 'dec:decision-timeout :limit nil :message (princ-to-string msg)))
-      ((<= 400 status 499)
-       (error 'dec:decision-error :message (princ-to-string msg)))
-      (t
-       (error 'dec:decision-unavailable :message (princ-to-string msg))))))
+(defun %raise-http (status body retry-after)
+  (let ((message (format nil "HTTP ~a~@[: ~a~]" status (%error-text body)))
+        (seconds (and (stringp retry-after)
+                      (parse-integer retry-after :junk-allowed t))))
+    (case status
+      (422 (error 'dec:decision-schema-error :message message))
+      (429 (error 'dec:decision-rate-limited :message message :retry-after seconds))
+      ((408 504) (error 'dec:decision-timeout :limit nil :message message))
+      (t (error (if (<= 400 status 499) 'dec:decision-error 'dec:decision-unavailable)
+                :message message)))))
 
-(defun %post-systemone (backend path request &key extras)
-  (let* ((request (dec:coerce-decision-request request))
-         (alias (or (dec:decision-request-model request)
-                    (http-decision-default-model backend)))
-         (resolved (dec:resolve-model backend alias))
-         (object (encode-systemone-request request :model resolved :extras extras)))
-    (multiple-value-bind (status body obj)
-        (%request backend path object)
+(defun %post (backend path object &optional headers)
+  "POST OBJECT as JSON to PATH. → the decoded reply, or a DECISION-ERROR.
+   A REQUEST-FN returns (values status body retry-after)."
+  (let ((send (or (http-decision-request-fn backend)
+                  (lambda (method url &key headers content)
+                    (%http-request backend method url :headers headers :content content)))))
+    (multiple-value-bind (status body retry-after)
+        (funcall send :post (%join (http-decision-base-url backend) path)
+                      :headers (%headers backend headers)
+                      :content (json:encode object))
       (unless (<= 200 status 299)
-        (%raise-http status body obj))
-      (let ((result (decode-systemone-response request obj :fallback-model resolved)))
-        ;; Server model is the journaled pin; alias never leaks through.
-        (dec:make-decision-result
-         :model (or (dec:decision-result-model result) resolved)
-         :answers (dec:decision-result-answers result)
-         :usage (dec:decision-result-usage result))))))
+        (%raise-http status body retry-after))
+      (%decode-json body))))
+
+(defun %image-headers (object)
+  "Jev refuses images and box questions without this header."
+  (when (or (gethash "assets" object)
+            (loop for question being the hash-values of (gethash "questions" object)
+                    thereis (equal "box" (gethash "type" question))))
+    '(("typesafe-danger-zone-images" . "true"))))
+
+(defun %post-systemone (backend path request)
+  (let* ((request (dec:coerce-decision-request request))
+         (model (dec:resolve-model backend (dec:decision-request-model request)))
+         (object (encode-systemone-request request :model model)))
+    ;; Server model is the journaled pin; the alias is only the fallback.
+    (decode-systemone-response request
+                               (%post backend path object (%image-headers object))
+                               :fallback-model model)))
 
 (defmethod dec:decide ((backend http-decision-backend) request)
   (%post-systemone backend "/v1/systemone" request))
@@ -426,19 +528,15 @@
       (error 'dec:decision-schema-error
              :request request
              :message (format nil "no question with id ~s" question-id)))
-    (let* ((alias (or (dec:decision-request-model request)
-                      (http-decision-default-model backend)))
-           (resolved (dec:resolve-model backend alias))
+    (let* ((model (dec:resolve-model backend (dec:decision-request-model request)))
            (object (encode-systemone-request
-                    request :model resolved
+                    request :model model
                     :extras (list :question-id (%wire-id question-id)
                                   :n-perm n-perm
                                   :seed seed))))
-      (multiple-value-bind (status body obj)
-          (%request backend "/v1/systemone/permute" object)
-        (unless (<= 200 status 299)
-          (%raise-http status body obj))
-        (decode-permute-answers question obj)))))
+      (decode-permute-answers
+       question
+       (%post backend "/v1/systemone/permute" object (%image-headers object))))))
 
 (defmethod dec:decide-separate ((backend http-decision-backend) request)
   (unless (dec:backend-supports-p backend :separate)

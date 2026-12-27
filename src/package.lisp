@@ -3,6 +3,7 @@
   (:local-nicknames (#:dec #:decision-protocol)
                     (#:http.p #:http-protocol)
                     (#:json #:json-protocol)
+                    (#:enc #:encoding-protocol)
                     (#:sec #:secrets-protocol))
   (:export #:+default-systemone-base-url+
            #:+default-systemone-model+
@@ -10,6 +11,13 @@
            #:http-decision-backend-p
            #:make-http-decision-backend
            #:make-jev-decision-backend
+           #:jev-decision-backend
+           #:openai-decision-backend
+           #:make-openai-decision-backend
+           #:+default-openai-base-url+
+           #:+default-openai-model+
+           #:encode-openai-request
+           #:decode-openai-response
            #:use-http-decision-backend
            #:+default-jev-base-url+
            #:http-decision-base-url
