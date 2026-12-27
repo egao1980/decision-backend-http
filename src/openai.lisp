@@ -47,20 +47,24 @@
                    (enc:encode (dec:decision-image-octets image)
                                :encoding :base64)))))
 
-(defun %split-images (content)
-  "→ (values data images): CONTENT with \"image N\" in place of its Nth image."
-  (let* ((images nil)
-         (data (dec:map-content-images
-                (lambda (image)
-                  (push image images)
-                  (format nil "image ~d" (length images)))
+(defun %media-label (media number)
+  (format nil "~(~a~) ~d" (dec:decision-media-kind media) number))
+
+(defun %split-media (content)
+  "→ (values data media): CONTENT with \"image 1\", \"audio 2\" and so on in
+   place of the media, which are numbered in order."
+  (let* ((found nil)
+         (data (dec:map-content-media
+                (lambda (media)
+                  (push media found)
+                  (%media-label media (length found)))
                 content)))
-    (values data (reverse images))))
+    (values data (reverse found))))
 
 (defun %openai-parts (content)
   "CONTENT as a vector of parts. JSON cannot hold an image, so it says
    \"image N\" there and the labelled image follows."
-  (multiple-value-bind (data images) (%split-images content)
+  (multiple-value-bind (data images) (%split-media content)
     (concatenate 'vector
                  (list (if (stringp data)
                            (%text-part data)
@@ -77,11 +81,11 @@
                    "content" (%openai-parts state)))))
 
 (defun %description-text (description question)
-  (when (dec:content-has-image-p description)
+  (when (dec:content-media-kinds description)
     (error 'dec:decision-unsupported
            :capability :images
            :question question
-           :message "this service takes text here, not an image"))
+           :message "this service takes text here, not an image or another file"))
   (typecase description
     (null nil)
     (string description)

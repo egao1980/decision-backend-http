@@ -1,9 +1,9 @@
 (defsystem "decision-backend-http"
-  :version "0.3.1"
+  :version "0.4.0"
   :description "HTTP System One backend for decision-protocol (Kev sidecar / hosted Jev)"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ((:version "decision-protocol" "0.2.0") "http-protocol" (:version "json-protocol" "0.22.0") "secrets-protocol/store" "encoding-protocol")
+  :depends-on ((:version "decision-protocol" "0.4.0") "http-protocol" (:version "json-protocol" "0.22.0") "secrets-protocol/store" "encoding-protocol")
   :properties (:cl-repo
                (:ci (:with ("http-backend-dexador"))))
   :serial t

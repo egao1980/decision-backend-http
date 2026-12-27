@@ -13,7 +13,7 @@
                                        (default-model +default-gemini-model+)
                                        secret-ref secret-store request-fn
                                        (timeout 60)
-                                       (capabilities '(:batch :images)))
+                                       (capabilities '(:batch :images :audio :video :documents)))
   "Key from API-KEY, SECRET-REF, or GEMINI_API_KEY (Google's own host only)."
   (let ((base-url (or base-url +default-gemini-base-url+)))
     (make-instance 'gemini-decision-backend
@@ -41,37 +41,37 @@
 (defun %gemini-text (text)
   (%ht "type" "text" "text" text))
 
-(defun %gemini-image (image)
-  (let ((octets (dec:decision-image-octets image)))
-    (if octets
-        (%ht "type" "image"
-             "mime_type" (format nil "image/~(~a~)" (dec:decision-image-format image))
-             "data" (enc:encode octets :encoding :base64))
-        (%ht "type" "image" "uri" (dec:decision-image-url image)))))
+(defun %gemini-media (media)
+  (let ((octets (dec:decision-media-octets media)))
+    (%ht "type" (string-downcase (symbol-name (dec:decision-media-kind media)))
+         "mime_type" (dec:decision-media-type media)
+         (if octets "data" "uri")
+         (if octets
+             (enc:encode octets :encoding :base64)
+             (dec:decision-media-url media)))))
 
 (defun %gemini-input (state)
-  "A string as it is. Other content is JSON text, then its labelled images."
+  "A string as it is. Other content is JSON text, then its labelled media."
   (if (typep state '(or null string))
       (or state "")
-      (multiple-value-bind (data images) (%split-images state)
+      (multiple-value-bind (data media) (%split-media state)
         (concatenate 'vector
                      (list (%gemini-text (if (stringp data) data (json:encode data))))
                      ;; Adjacent texts are joined without a separator.
-                     (loop for image in images
+                     (loop for item in media
                            for n from 1
-                           collect (%gemini-text (format nil "~%image ~d:~%" n))
-                           collect (%gemini-image image))))))
+                           collect (%gemini-text (format nil "~%~a:~%"
+                                                         (%media-label item n)))
+                           collect (%gemini-media item))))))
 
 (defun %gemini-question (question)
   (let ((instructions (%description-text (dec:question-instructions question) question)))
     (flet ((object (type criteria)
              (%ht "type" type "instructions" (or instructions "") "criteria" criteria))
            (table (pairs suffix)
-             (let ((h (make-hash-table :test 'equal)))
-               (loop for (key . description) in pairs
-                     do (setf (gethash (concatenate 'string (%wire-option-key key) suffix) h)
-                              (or (%description-text description question) "")))
-               h)))
+             (loop for (key . description) in pairs
+                   collect (cons (concatenate 'string (%wire-option-key key) suffix)
+                                 (or (%description-text description question) "")))))
       (etypecase question
         (dec:binary-question
          (let ((pairs (%binary-descriptions question)))
