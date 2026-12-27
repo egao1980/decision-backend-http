@@ -110,3 +110,39 @@
                 (%openai (%reply 200 "{\"model\":\"m\",\"answers\":[]}"))
                 '(:state "s" :questions ((:type :noul :id :q))))
                'decision-protocol:decision-schema-error)))
+
+(defun %call-with-env (name value thunk)
+  (let ((old (uiop:getenv name)))
+    (setf (uiop:getenv name) value)
+    (unwind-protect (funcall thunk)
+      (setf (uiop:getenv name) (or old "")))))
+
+(deftest-parametrize environment-keys-go-to-their-vendor-only
+    ((constructor variable url sent)
+     :ids ("jev" "jev-us" "jev-path" "jev-elsewhere" "jev-http" "jev-lookalike"
+           "jev-userinfo" "sidecar" "generic-to-jev" "openai" "openai-elsewhere")
+     ('decision-backend-http:make-jev-decision-backend "TYPESAFE_API_KEY" nil t)
+     ('decision-backend-http:make-jev-decision-backend "TYPESAFE_API_KEY"
+      "https://api.us.typesafe.ai" t)
+     ('decision-backend-http:make-jev-decision-backend "TYPESAFE_API_KEY"
+      "https://api.typesafe.ai/" t)
+     ('decision-backend-http:make-jev-decision-backend "TYPESAFE_API_KEY"
+      "https://proxy.example" nil)
+     ('decision-backend-http:make-jev-decision-backend "TYPESAFE_API_KEY"
+      "http://api.typesafe.ai" nil)
+     ('decision-backend-http:make-jev-decision-backend "TYPESAFE_API_KEY"
+      "https://api.typesafe.ai.example" nil)
+     ('decision-backend-http:make-jev-decision-backend "TYPESAFE_API_KEY"
+      "https://api.typesafe.ai:x@proxy.example" nil)
+     ('decision-backend-http:make-http-decision-backend "TYPESAFE_API_KEY"
+      "http://127.0.0.1:8009" nil)
+     ('decision-backend-http:make-http-decision-backend "TYPESAFE_API_KEY"
+      "https://api.typesafe.ai" t)
+     ('decision-backend-http:make-openai-decision-backend "OPENAI_API_KEY" nil t)
+     ('decision-backend-http:make-openai-decision-backend "OPENAI_API_KEY"
+      "https://proxy.example" nil))
+  (let ((key (%call-with-env variable "env-key"
+                             (lambda ()
+                               (decision-backend-http:http-decision-api-key
+                                (funcall constructor :base-url url))))))
+    (ok (eq sent (equal key "env-key")))))

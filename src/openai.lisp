@@ -14,16 +14,19 @@
                                        secret-ref secret-store request-fn
                                        (timeout 60)
                                        (capabilities '(:batch :images)))
-  "API-KEY, or SECRET-REF in SECRET-STORE, or OPENAI_API_KEY."
-  (make-instance 'openai-decision-backend
-                 :base-url (or base-url +default-openai-base-url+)
-                 :api-key (or api-key (%env "OPENAI_API_KEY"))
-                 :default-model default-model
-                 :secret-ref secret-ref
-                 :secret-store secret-store
-                 :request-fn request-fn
-                 :timeout timeout
-                 :capabilities capabilities))
+  "Bearer from API-KEY, SECRET-REF, or OPENAI_API_KEY (api.openai.com only)."
+  (let ((base-url (or base-url +default-openai-base-url+)))
+    (make-instance 'openai-decision-backend
+                   :base-url base-url
+                   :api-key (or api-key
+                                (%vendor-key "OPENAI_API_KEY" base-url
+                                             '("api.openai.com")))
+                   :default-model default-model
+                   :secret-ref secret-ref
+                   :secret-store secret-store
+                   :request-fn request-fn
+                   :timeout timeout
+                   :capabilities capabilities)))
 
 (defmethod dec:backend-limit ((backend openai-decision-backend) model limit)
   (declare (ignore model))

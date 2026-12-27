@@ -8,6 +8,8 @@ HTTP backends for [`decision-protocol`](https://github.com/egao1980/decision-pro
 | `make-jev-decision-backend` | `https://api.typesafe.ai` | `TYPESAFE_API_KEY` or a `secret-ref` | `:batch :box :images` |
 | `make-openai-decision-backend` | `https://api.openai.com/v1/decisions`, `gpt-6-luna` | `OPENAI_API_KEY` or a `secret-ref` | `:batch :images` |
 
+An API key from the environment goes only to its vendor's https host (0.2.1): `TYPESAFE_API_KEY` to `api.typesafe.ai` and `api.us.typesafe.ai`, `OPENAI_API_KEY` to `api.openai.com`. For a proxy pass `:api-key` or `:secret-ref`. Kev reads `KEV_API_KEY`.
+
 Pass `:capabilities` for another server, e.g. `'(:batch :none)` for one that takes `allow_none`. Wire `confidence` is discarded, except for a box; answers keep the full mass.
 
 ```lisp

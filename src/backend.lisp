@@ -32,26 +32,43 @@
   (let ((v (uiop:getenv name)))
     (and v (plusp (length v)) v)))
 
+(defun %vendor-key (name base-url hosts)
+  "The API key in env NAME, but only for https on one of the vendor's HOSTS."
+  (when (some (lambda (host)
+                (let* ((prefix (format nil "https://~a" host))
+                       (end (mismatch prefix base-url :test #'char-equal)))
+                  ;; Only a path may follow: not a port or user@other-host.
+                  (or (null end)
+                      (and (= end (length prefix))
+                           (char= #\/ (char base-url end))))))
+              hosts)
+    (%env name)))
+
+(defparameter +jev-hosts+ '("api.typesafe.ai" "api.us.typesafe.ai"))
+
 (defun make-http-decision-backend (&key base-url api-key default-model
                                      secret-ref secret-store request-fn
                                      (timeout 60)
                                      (capabilities '(:batch :permute :separate)))
-  (make-instance 'http-decision-backend
-                 :base-url (or base-url
-                               (%env "DECISION_BASE_URL")
-                               (%env "KEV_BASE_URL")
-                               +default-systemone-base-url+)
-                 :api-key (or api-key
-                              (%env "TYPESAFE_API_KEY")
-                              (%env "KEV_API_KEY"))
-                 :default-model (or default-model
-                                    (%env "DECISION_MODEL")
-                                    +default-systemone-model+)
-                 :secret-ref secret-ref
-                 :secret-store secret-store
-                 :request-fn request-fn
-                 :timeout timeout
-                 :capabilities capabilities))
+  "A /v1/systemone server. Without API-KEY, KEV_API_KEY is sent;
+   TYPESAFE_API_KEY goes to TypeSafe's own hosts only."
+  (let ((base-url (or base-url
+                      (%env "DECISION_BASE_URL")
+                      (%env "KEV_BASE_URL")
+                      +default-systemone-base-url+)))
+    (make-instance 'http-decision-backend
+                   :base-url base-url
+                   :api-key (or api-key
+                                (%vendor-key "TYPESAFE_API_KEY" base-url +jev-hosts+)
+                                (%env "KEV_API_KEY"))
+                   :default-model (or default-model
+                                      (%env "DECISION_MODEL")
+                                      +default-systemone-model+)
+                   :secret-ref secret-ref
+                   :secret-store secret-store
+                   :request-fn request-fn
+                   :timeout timeout
+                   :capabilities capabilities)))
 
 (defun use-http-decision-backend (&rest args &key &allow-other-keys)
   (setf dec:*decision-backend* (apply #'make-http-decision-backend args)))
@@ -72,18 +89,19 @@
                                     (capabilities '(:batch :box :images)))
   "Same HTTP client, hosted Jev defaults and limits. Pin DEFAULT-MODEL to a
    versioned id before you tune thresholds; box questions need Jev 1.14.
-   Bearer from SECRET-REF, never inline in the body."
-  (make-instance 'jev-decision-backend
-                 :base-url (or base-url
-                               (%env "JEV_BASE_URL")
-                               +default-jev-base-url+)
-                 :api-key (or api-key (%env "TYPESAFE_API_KEY"))
-                 :default-model default-model
-                 :secret-ref secret-ref
-                 :secret-store secret-store
-                 :request-fn request-fn
-                 :timeout timeout
-                 :capabilities capabilities))
+   Bearer from API-KEY, SECRET-REF, or TYPESAFE_API_KEY (TypeSafe's own hosts
+   only), never inline in the body."
+  (let ((base-url (or base-url (%env "JEV_BASE_URL") +default-jev-base-url+)))
+    (make-instance 'jev-decision-backend
+                   :base-url base-url
+                   :api-key (or api-key
+                                (%vendor-key "TYPESAFE_API_KEY" base-url +jev-hosts+))
+                   :default-model default-model
+                   :secret-ref secret-ref
+                   :secret-store secret-store
+                   :request-fn request-fn
+                   :timeout timeout
+                   :capabilities capabilities)))
 
 (defun %model-key (model)
   (cond
